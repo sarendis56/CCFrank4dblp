@@ -248,13 +248,23 @@ ccf.getRankInfo = function (refine, type) {
     } else {
       let full = ccf.abbrFull[key];
       if (full === undefined && type == "abbr") {
-        // dblp issue names occasionally carry a trailing issue digit
-        // (e.g. CCS13 -> CCS). Only accept an unambiguous prefix hit.
-        const base = key.substring(0, key.length - 1).toUpperCase();
-        const matches = Object.keys(ccf.fullUrl).filter(function (k) {
-          return k.indexOf(base) == 0;
-        });
-        if (matches.length === 1) full = matches[0];
+        // Accept exact full venue names (e.g. from Semantic Scholar) without
+        // prefix-matching, which used to misclassify short/abbreviated non-CCF
+        // strings (like "3", "Autom.", or "Automatica") as unrelated venues.
+        const upper = key.toUpperCase();
+        if (ccf.fullUrl[upper] !== undefined) {
+          full = upper;
+        } else {
+          // Strip trailing edition/year/part suffixes (e.g. "CCS13",
+          // "CVPR 2023", "TACAS (1)") and require an exact abbr match.
+          const stripped = key
+            .replace(/\s*\(\d+\)\s*$/, "")
+            .replace(/\s*\d{2,4}$/, "")
+            .trim();
+          if (stripped !== "" && stripped !== key) {
+            full = ccf.abbrFull[stripped];
+          }
+        }
       }
       url = full === undefined ? undefined : ccf.fullUrl[full];
       rank = url === undefined ? undefined : ccf.rankUrl[url];

@@ -126,23 +126,57 @@ function rememberFailure(query_url, kind, status) {
   });
 }
 
-function appendRankSpans(node, dblp_url, resp, site) {
-  const firstInfo =
-    resp && Array.isArray(resp.hit) && resp.hit[0] ? resp.hit[0].info : null;
+function getFallbackAbbr(info) {
+  if (!info) return "";
+  // Journal issue numbers (e.g. "3", "12") are not venue abbreviations.
+  // Only use `info.number` when it is a known non-numeric venue abbr
+  // (e.g. "OOPSLA1"); otherwise fall back to `info.venue`.
+  const rawNumber =
+    info.number !== undefined && info.number !== null
+      ? String(info.number).trim()
+      : "";
+  if (
+    rawNumber !== "" &&
+    isNaN(Number(rawNumber)) &&
+    ccf.abbrFull[rawNumber] !== undefined
+  ) {
+    return rawNumber;
+  }
+  if (Array.isArray(info.venue)) {
+    for (let i = 0; i < info.venue.length; i++) {
+      let v = String(info.venue[i] || "").trim();
+      if (v && ccf.getRankInfo(v, "abbr").ranks[0] !== "none") {
+        return v;
+      }
+    }
+    return info.venue[0] !== undefined ? String(info.venue[0]) : "";
+  }
+  return info.venue !== undefined && info.venue !== null
+    ? String(info.venue)
+    : "";
+}
+
+function appendRankSpans(node, dblp_url, resp, site, hitIndex) {
+  const hits = resp && Array.isArray(resp.hit) ? resp.hit : [];
+  const idx =
+    typeof hitIndex === "number" && hitIndex >= 0 && hitIndex < hits.length
+      ? hitIndex
+      : 0;
+  const matchedInfo = hits[idx] ? hits[idx].info : null;
   if (dblp_url === "/journals/pacmmod/pacmmod") {
-    dblp_url = ccf.resolveVenueUrl(dblp_url, firstInfo ? firstInfo.number : "");
+    dblp_url = ccf.resolveVenueUrl(
+      dblp_url,
+      matchedInfo ? matchedInfo.number : "",
+    );
   }
   // Find a new vul: rankDB lacks of `tacas` etc., but it does occur in CCF_RANKS.
   if (
     typeof dblp_url == "undefined" &&
     resp &&
     resp["@total"] != 0 &&
-    firstInfo
+    matchedInfo
   ) {
-    let dblp_abbr = firstInfo.number;
-    if (typeof dblp_abbr == "undefined" || isNaN(dblp_abbr)) {
-      dblp_abbr = firstInfo.venue;
-    }
+    let dblp_abbr = getFallbackAbbr(matchedInfo);
     for (let getRankSpan of site.rankSpanList) {
       $(node).after(getRankSpan(dblp_abbr, "abbr"));
     }
@@ -209,7 +243,7 @@ function fetchRank(node, title, authorA, year, site, retryIndex = 0) {
   }
   if (cached) {
     try {
-      appendRankSpans(node, cached.dblp_url, cached.resp, site);
+      appendRankSpans(node, cached.dblp_url, cached.resp, site, cached.hitIndex);
     } catch (err) {
       insertFailSpan(node, "parse", 0, query_url, title, authorA, year, site);
     }
@@ -243,6 +277,7 @@ function fetchFromDblpApi(query_url, node, title, year, site, onSettled) {
   function handleResponse(resp, status) {
     try {
       var dblp_url = "";
+      var matchedIndex = 0;
       const hits = Array.isArray(resp.hit) ? resp.hit : [];
       // @sent can exceed the hits actually transmitted; never index past the
       // array (it used to be caught as a parse error and switch mirrors).
@@ -256,14 +291,18 @@ function fetchFromDblpApi(query_url, node, title, year, site, onSettled) {
       }
       if (resp["@total"] == 1) {
         dblp_url = extractDblpUrl(hits[0] && hits[0].info);
+        matchedIndex = 0;
       } else {
         var year_last_check = 0;
         var firstInformalUrl = "";
+        var firstInformalIndex = 0;
         for (var h = 0; h < sent; h++) {
           let info = hits[h] && hits[h].info ? hits[h].info : {};
           if (INFORMAL_PUBLICATION_TYPES.has(info.type)) {
-            if (firstInformalUrl === "")
+            if (firstInformalUrl === "") {
               firstInformalUrl = extractDblpUrl(info);
+              firstInformalIndex = h;
+            }
             continue;
           }
           let year_fuzzy = info.year;
@@ -278,11 +317,14 @@ function fetchFromDblpApi(query_url, node, title, year, site, onSettled) {
             let dblp_url_last_check = extractDblpUrl(info);
             if (year_fuzzy == year + 1) {
               dblp_url = dblp_url_last_check;
+              matchedIndex = h;
             } else if (year_fuzzy == year) {
               dblp_url = dblp_url_last_check;
+              matchedIndex = h;
               break;
             } else if (dblp_url == "") {
               dblp_url = dblp_url_last_check;
+              matchedIndex = h;
             }
           }
         }
@@ -290,12 +332,15 @@ function fetchFromDblpApi(query_url, node, title, year, site, onSettled) {
         // matches, so arXiv-only papers keep their "Preprint" badge.
         if (dblp_url === "" && firstInformalUrl !== "") {
           dblp_url = firstInformalUrl;
+          matchedIndex = firstInformalIndex;
         }
       }
       if (dblp_url === "/journals/pacmmod/pacmmod") {
         dblp_url = ccf.resolveVenueUrl(
           dblp_url,
-          hits[0] && hits[0].info ? hits[0].info.number : "",
+          hits[matchedIndex] && hits[matchedIndex].info
+            ? hits[matchedIndex].info.number
+            : "",
         );
       } else {
         dblp_url = ccf.rankDb[dblp_url];
@@ -303,9 +348,10 @@ function fetchFromDblpApi(query_url, node, title, year, site, onSettled) {
       apiCache.setItem(query_url, {
         dblp_url: dblp_url,
         resp: resp,
+        hitIndex: matchedIndex,
       });
       rankFailedQueries.delete(query_url);
-      appendRankSpans(node, dblp_url, resp, site);
+      appendRankSpans(node, dblp_url, resp, site, matchedIndex);
     } catch (err) {
       lastKind = "parse";
       lastStatus = status;
